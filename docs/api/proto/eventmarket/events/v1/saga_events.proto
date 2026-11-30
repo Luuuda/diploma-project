@@ -1,0 +1,86 @@
+// Схеми подій Choreography-based Saga (топіки order.events, inventory.events, payment.events).
+// Ключ партиціонування Kafka — order_id. Сумісність у Schema Registry — BACKWARD (SRS-NFR-QUAL-02).
+syntax = "proto3";
+
+package eventmarket.events.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/eventmarket/api/gen/go/events/v1;eventsv1";
+
+// Конверт події; зберігається в outbox.payload.
+message EventEnvelope {
+  // UUIDv7; ключ дедуплікації в processed_events.
+  string event_id = 1;
+  // Дорівнює outbox.event_type.
+  string event_type = 2;
+  string order_id = 3;
+  google.protobuf.Timestamp occur_time = 4;
+  // W3C Trace Context.
+  string traceparent = 5;
+  oneof payload {
+    OrderCreated order_created = 10;
+    InventoryReserved inventory_reserved = 11;
+    InventoryRejected inventory_rejected = 12;
+    PaymentAuthorized payment_authorized = 13;
+    PaymentFailed payment_failed = 14;
+    OrderConfirmed order_confirmed = 15;
+    OrderCancelled order_cancelled = 16;
+    InventoryReleased inventory_released = 17;
+    PaymentRefunded payment_refunded = 18;
+  }
+}
+
+message EventItem {
+  string sku = 1;
+  int32 quantity = 2;
+}
+
+message OrderCreated {
+  string customer_id = 1;
+  string region = 2;
+  string locale = 3;
+  int64 total_minor = 4;
+  string currency = 5;
+  repeated EventItem items = 6;
+}
+
+message InventoryReserved {
+  string reservation_id = 1;
+  google.protobuf.Timestamp expire_time = 2;
+}
+
+message InventoryRejected {
+  // SKU, для якого available < quantity.
+  string sku = 1;
+  int32 requested = 2;
+  int32 available = 3;
+}
+
+message PaymentAuthorized {
+  string payment_id = 1;
+  int64 amount_minor = 2;
+  string currency = 3;
+  string psp_reference = 4;
+}
+
+message PaymentFailed {
+  string payment_id = 1;
+  string failure_code = 2;
+}
+
+message OrderConfirmed {}
+
+message OrderCancelled {
+  // INVENTORY_REJECTED, PAYMENT_FAILED, RESERVATION_EXPIRED.
+  string reason = 1;
+}
+
+message InventoryReleased {
+  string reservation_id = 1;
+}
+
+message PaymentRefunded {
+  string payment_id = 1;
+  int64 amount_minor = 2;
+}

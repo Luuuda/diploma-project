@@ -16,6 +16,10 @@
   - [2.1 C4 Рівні 1–2: Context і Container](2_design.md#c4-level1)
   - [2.2 C4 Рівень 3: Component (Order Service)](2_design.md#c4-level3)
   - [2.3 Architecture Decision Records](2_design.md#23-документування-архітектурних-рішень-architecture-decision-records)
+  - [2.4 Проєктування та моделювання баз даних](2_design.md#24-проєктування-та-моделювання-баз-даних)
+  - [2.5 Специфікація міжсервісних контрактів (API)](2_design.md#25-специфікація-міжсервісних-контрактів-api)
+  - [2.6 Моделювання логіки критичних вузлів](2_design.md#26-моделювання-логіки-критичних-вузлів)
+  - [2.7 Інтеграційний аудит та верифікація цілісності доменів](2_design.md#27-інтеграційний-аудит-та-верифікація-цілісності-доменів)
 - [Розділ 3. Реалізація, тестування та розгортання](3_implementation.md)
 - [Висновки](4_conclusions.md)
 
@@ -24,6 +28,11 @@
 - [Специфікація вимог (SRS, ISO/IEC/IEEE 29148)](srs.md)
 - [Каталог ADR](adr/)
   - [ADR-001: Вибір брокера подій — Apache Kafka (KRaft)](adr/0001-choice-of-technology.md)
+- [API-контракти](api/)
+  - [OpenAPI 3.0: зовнішній REST API](api/openapi.yaml)
+  - [gRPC: Order Service](api/proto/eventmarket/order/v1/order_service.proto)
+  - [gRPC: Catalog Service](api/proto/eventmarket/catalog/v1/catalog_service.proto)
+  - [Protobuf: події Saga](api/proto/eventmarket/events/v1/saga_events.proto)
 
 ## Календарний план
 
@@ -31,7 +40,7 @@
 |---|---|---|---|
 | 1 | Аналіз аналогів і формування вимог | Жовтень 2026 | In Progress |
 | 2 | Обґрунтування технологічного стеку | Листопад 2026 | To Do |
-| 3 | Проєктування архітектури (C4, UML, AsyncAPI, ADR) | Листопад – Грудень 2026 | In Progress |
+| 3 | Проєктування архітектури (C4, UML, AsyncAPI, ADR) | Листопад – Грудень 2026 | Done |
 | 4 | Алгоритмізація критичних вузлів і реалізація базового ядра (Saga, Outbox, Redis) | Грудень 2026 – Лютий 2027 | To Do |
 | 5 | Проєктування API, схеми розгортання та CI/CD | Березень 2027 | To Do |
 | 6 | Інструментальний аудит: тестування, SAST, k6, chaos | Квітень 2027 | To Do |

@@ -1,0 +1,96 @@
+// Внутрішній gRPC-контракт Order Service (C4 Рівень 2: API Gateway → Order Service).
+// Трасування: SRS-FUN-08…11, SRS-FUN-21; компонент gRPC Server (C4 Рівень 3).
+syntax = "proto3";
+
+package eventmarket.order.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/eventmarket/api/gen/go/order/v1;orderv1";
+
+// OrderService приймає команди від API Gateway.
+// Метадані виклику: authorization (Bearer JWT), idempotency-key, traceparent.
+// Коди помилок (google.rpc.Code):
+//   INVALID_ARGUMENT    — порушення обмежень полів (400 на шлюзі)
+//   UNAUTHENTICATED     — недійсний JWT (401)
+//   PERMISSION_DENIED   — роль не customer (403)
+//   NOT_FOUND           — замовлення не існує або належить іншому користувачу (404)
+//   ALREADY_EXISTS      — idempotency-key використано з іншим тілом (409)
+//   FAILED_PRECONDITION — невідомий або архівний SKU (422)
+//   UNAVAILABLE         — Catalog Service недоступний, Circuit Breaker Open (503)
+//   DEADLINE_EXCEEDED   — перевищено дедлайн 300 мс
+service OrderService {
+  rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (Order);
+}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_PENDING = 1;
+  ORDER_STATUS_CONFIRMED = 2;
+  ORDER_STATUS_CANCELLED = 3;
+}
+
+enum CancelReason {
+  CANCEL_REASON_UNSPECIFIED = 0;
+  CANCEL_REASON_INVENTORY_REJECTED = 1;
+  CANCEL_REASON_PAYMENT_FAILED = 2;
+  CANCEL_REASON_RESERVATION_EXPIRED = 3;
+}
+
+// Сума в мінімальних одиницях валюти (копійки, центи).
+message Money {
+  int64 amount_minor = 1;
+  // Код ISO 4217: UAH, EUR, USD.
+  string currency = 2;
+}
+
+message OrderItemInput {
+  // Шаблон ^[A-Z0-9][A-Z0-9-]{2,63}$.
+  string sku = 1;
+  // Діапазон 1..100.
+  int32 quantity = 2;
+}
+
+message CreateOrderRequest {
+  // Регіон: UA, EU, US.
+  string region = 1;
+  // Локаль сповіщень: uk, en.
+  string locale = 2;
+  // 1..50 позицій.
+  repeated OrderItemInput items = 3;
+  // Дублює metadata idempotency-key для журналювання; 8..64 символи.
+  string idempotency_key = 4;
+}
+
+message CreateOrderResponse {
+  string order_id = 1;
+  OrderStatus status = 2;
+  google.protobuf.Timestamp create_time = 3;
+}
+
+message GetOrderRequest {
+  // UUID замовлення.
+  string order_id = 1;
+}
+
+message OrderItem {
+  int32 line_no = 1;
+  string sku = 2;
+  int32 quantity = 3;
+  Money unit_price = 4;
+}
+
+message Order {
+  string order_id = 1;
+  string customer_id = 2;
+  OrderStatus status = 3;
+  CancelReason cancel_reason = 4;
+  string region = 5;
+  string locale = 6;
+  Money total = 7;
+  repeated OrderItem items = 8;
+  int32 version = 9;
+  google.protobuf.Timestamp create_time = 10;
+  google.protobuf.Timestamp update_time = 11;
+}
