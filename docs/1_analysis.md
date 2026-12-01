@@ -49,7 +49,7 @@
 Таблиця 1.1 – Порівняння аналогів за інженерними критеріями
 
 | Критерій | EventMarket (проєкт) | Shopify | Adobe Commerce | commercetools |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Тип архітектури | Мікросервіси, Event-Driven Architecture | Модульний моноліт, pods | Моноліт | MACH, мікросервіси (SaaS) |
 | Протоколи обміну | Kafka (асинхронно), gRPC (читання), REST через API Gateway | GraphQL, REST (legacy), Webhooks | REST, SOAP, GraphQL, RabbitMQ | REST, GraphQL, Subscriptions, API Extensions |
 | СУБД | PostgreSQL (database per service), Redis | MySQL (шардинг), Redis, Memcached | MySQL/MariaDB (EAV), Redis, OpenSearch | Не розкривається |

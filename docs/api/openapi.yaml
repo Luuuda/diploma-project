@@ -1,0 +1,681 @@
+openapi: 3.0.3
+info:
+  title: EventMarket Public API
+  version: 1.0.0
+  description: |
+    Зовнішній REST-контракт API Gateway системи EventMarket (контейнер C4 Рівня 2: Web SPA → Ingress → API Gateway).
+    Створення замовлення асинхронне: відповідь 202 Accepted фіксує прийняття, кінцевий статус встановлює Choreography-based Saga.
+    Грошові суми передаються цілими числами в мінімальних одиницях валюти (копійки, центи).
+    Трасування вимог: docs/srs.md (SRS-FUN-01…25, SRS-NFR-*).
+    Мережеві обмеження API Gateway: максимальний розмір тіла запиту 64 KiB (413), лише Content-Type application/json,
+    CORS — лише origin https://app.eventmarket.local, Rate Limiting — Token Bucket 100 запитів/хв на sub (429).
+    Ідентифікатор покупця ніколи не передається в URL, query чи тілі: він береться з claim sub токена JWT.
+  contact:
+    name: Андрющенко Л. А.
+servers:
+  - url: https://api.eventmarket.local/v1
+    description: Тестове середовище (Kubernetes Ingress, TLS 1.2+)
+security:
+  - bearerAuth: []
+tags:
+  - name: Orders
+    description: Замовлення покупця (SRS-FUN-08…11)
+  - name: Catalog
+    description: Каталог і регіональні ціни (SRS-FUN-04, SRS-FUN-07)
+  - name: Inventory
+    description: Керування залишками оператором складу (SRS-FUN-17)
+
+paths:
+  /orders:
+    get:
+      tags: [Orders]
+      operationId: listOrders
+      summary: Отримати список власних замовлень (курсорна пагінація)
+      description: |
+        Повертає лише замовлення поточного покупця (customer_id = sub токена), від новіших до старіших.
+        Курсорна пагінація (keyset) за індексом orders (customer_id, created_at DESC). Потрібна роль customer.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: pageToken
+          in: query
+          required: false
+          description: Непрозорий курсор з nextPageToken попередньої відповіді
+          schema:
+            type: string
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_-]+$'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+      responses:
+        '200':
+          description: Сторінка замовлень
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Orders]
+      operationId: createOrder
+      summary: Створити замовлення
+      description: |
+        Створює замовлення зі статусом PENDING і публікує подію OrderCreated через Transactional Outbox (SRS-FUN-08, SRS-FUN-12).
+        Ціни визначаються сервером через Catalog Service; клієнт не передає ціну.
+        Повторний запит з тим самим Idempotency-Key протягом 24 год повертає відповідь першої обробки (SRS-FUN-09).
+        Потрібна роль customer.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '202':
+          description: Замовлення прийнято до обробки
+          headers:
+            Location:
+              description: URI ресурсу замовлення
+              schema:
+                type: string
+                example: /v1/orders/0190f3a2-6c1e-7b4a-9d2e-3f5a6b7c8d9e
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderAccepted'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Idempotency-Key уже використано з іншим тілом запиту
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Невідомий або архівний SKU, або ціна для регіону відсутня
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /orders/{orderId}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Отримати замовлення та його статус
+      description: |
+        Повертає замовлення лише власнику (sub токена = customer_id). Для чужого замовлення повертається 404,
+        щоб не розкривати факт існування ресурсу (OWASP API1 BOLA, SRS-FUN-10).
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Замовлення
+          headers:
+            ETag:
+              description: Версія замовлення (orders.version)
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /products/{sku}:
+    get:
+      tags: [Catalog]
+      operationId: getProduct
+      summary: Отримати картку товару з регіональною ціною
+      parameters:
+        - $ref: '#/components/parameters/Sku'
+        - name: region
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Region'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        '200':
+          description: Картка товару
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /products/{sku}/prices/{region}:
+    put:
+      tags: [Catalog]
+      operationId: upsertRegionalPrice
+      summary: Встановити регіональну ціну товару
+      description: Потрібна роль catalog_manager (SRS-FUN-07). Ідемпотентна операція заміни ресурсу.
+      parameters:
+        - $ref: '#/components/parameters/Sku'
+        - name: region
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Region'
+        - name: If-Match
+          in: header
+          required: false
+          description: Версія ціни для optimistic locking
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegionalPriceInput'
+      responses:
+        '200':
+          description: Ціну оновлено
+          headers:
+            ETag:
+              description: Нова версія ціни (regional_prices.version)
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Money'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          description: Версія в If-Match не збігається з поточною
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /inventory/stock-adjustments:
+    post:
+      tags: [Inventory]
+      operationId: createStockAdjustment
+      summary: Поповнити або скоригувати залишок
+      description: Потрібна роль warehouse_operator (SRS-FUN-17). Результат зберігається в stock_adjustments і синхронізується з Redis.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockAdjustmentInput'
+      responses:
+        '201':
+          description: Коригування застосовано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLevel'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Коригування призведе до від'ємного залишку
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access-токен Keycloak (OIDC, Authorization Code + PKCE), підпис RS256, TTL ≤ 15 хв (SRS-NFR-SEC-01).
+        Ролі в claim realm_access.roles: customer, catalog_manager, warehouse_operator.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Унікальний ключ повторюваної команди; зберігається 24 год (idempotency_keys.idem_key).
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+        pattern: '^[A-Za-z0-9_-]{8,64}$'
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      required: false
+      schema:
+        $ref: '#/components/schemas/Locale'
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Sku:
+      name: sku
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Sku'
+
+  headers:
+    RateLimitRemaining:
+      description: Кількість токенів, що лишилися в Token Bucket (SRS-FUN-03)
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 20
+
+  schemas:
+    Sku:
+      type: string
+      minLength: 3
+      maxLength: 64
+      pattern: '^[A-Z0-9][A-Z0-9-]{2,63}$'
+      example: SKU-1001
+    Region:
+      type: string
+      enum: [UA, EU, US]
+      description: Регіон визначає валюту (UA → UAH, EU → EUR, US → USD)
+    Currency:
+      type: string
+      enum: [UAH, EUR, USD]
+      description: Код валюти ISO 4217
+    Locale:
+      type: string
+      enum: [uk, en]
+      default: uk
+    OrderStatus:
+      type: string
+      enum: [PENDING, CONFIRMED, CANCELLED]
+    CancelReason:
+      type: string
+      enum: [INVENTORY_REJECTED, PAYMENT_FAILED, RESERVATION_EXPIRED]
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Сума в мінімальних одиницях валюти
+          example: 129900
+        currency:
+          $ref: '#/components/schemas/Currency'
+    OrderItemInput:
+      type: object
+      additionalProperties: false
+      required: [sku, quantity]
+      properties:
+        sku:
+          $ref: '#/components/schemas/Sku'
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [region, items]
+      properties:
+        region:
+          $ref: '#/components/schemas/Region'
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrderItemInput'
+    OrderAccepted:
+      type: object
+      required: [orderId, status, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        createdAt:
+          type: string
+          format: date-time
+    OrderItem:
+      type: object
+      required: [lineNo, sku, quantity, unitPrice]
+      properties:
+        lineNo:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 50
+        sku:
+          $ref: '#/components/schemas/Sku'
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+    Order:
+      type: object
+      required: [orderId, status, region, locale, total, items, version, createdAt, updatedAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        cancelReason:
+          allOf:
+            - $ref: '#/components/schemas/CancelReason'
+          nullable: true
+        region:
+          $ref: '#/components/schemas/Region'
+        locale:
+          $ref: '#/components/schemas/Locale'
+        total:
+          $ref: '#/components/schemas/Money'
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    OrderSummary:
+      type: object
+      required: [orderId, status, total, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          $ref: '#/components/schemas/Money'
+        createdAt:
+          type: string
+          format: date-time
+    OrderPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrderSummary'
+        nextPageToken:
+          type: string
+          nullable: true
+          description: NULL на останній сторінці
+    Product:
+      type: object
+      required: [sku, name, price, status]
+      properties:
+        sku:
+          $ref: '#/components/schemas/Sku'
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 5000
+        status:
+          type: string
+          enum: [ACTIVE, ARCHIVED]
+        price:
+          $ref: '#/components/schemas/Money'
+        fxRateDate:
+          type: string
+          format: date
+          nullable: true
+          description: Дата курсу перерахунку (NULL для UAH)
+    RegionalPriceInput:
+      type: object
+      additionalProperties: false
+      required: [amountMinor]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+    StockAdjustmentInput:
+      type: object
+      additionalProperties: false
+      required: [sku, delta, reason]
+      properties:
+        sku:
+          $ref: '#/components/schemas/Sku'
+        delta:
+          type: integer
+          format: int32
+          minimum: -100000
+          maximum: 100000
+          description: Додатне значення — поповнення, від'ємне — списання; 0 заборонено
+        reason:
+          type: string
+          enum: [RESTOCK, CORRECTION]
+    StockLevel:
+      type: object
+      required: [sku, available, reserved]
+      properties:
+        sku:
+          $ref: '#/components/schemas/Sku'
+        available:
+          type: integer
+          format: int32
+          minimum: 0
+        reserved:
+          type: integer
+          format: int32
+          minimum: 0
+    Problem:
+      type: object
+      description: Опис помилки за RFC 9457 (application/problem+json)
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://eventmarket.local/problems/validation-error
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        traceId:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: trace_id OpenTelemetry для кореляції з Jaeger
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                example: items[0].quantity
+              message:
+                type: string
+
+  responses:
+    ValidationError:
+      description: Некоректні параметри або тіло запиту
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Відсутній, прострочений або недійсний JWT
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            example: Bearer error="invalid_token"
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Роль токена не дозволяє операцію
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Ресурс не знайдено або недоступний поточному користувачу
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Перевищено ліміт Token Bucket (100 запитів/хв, ємність 20)
+      headers:
+        Retry-After:
+          description: Секунди до наступної дозволеної спроби
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Внутрішня помилка; деталі доступні за traceId
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: Тіло запиту перевищує 64 KiB
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: Content-Type відмінний від application/json
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: Залежний сервіс недоступний (Circuit Breaker у стані Open)
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

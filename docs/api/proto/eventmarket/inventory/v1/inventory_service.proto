@@ -1,0 +1,40 @@
+// Внутрішній gRPC-контракт Inventory Service (C4 Рівень 2: API Gateway → Inventory Service).
+// Трасування: SRS-FUN-17; Use Case UC-02.
+syntax = "proto3";
+
+package eventmarket.inventory.v1;
+
+option go_package = "github.com/eventmarket/api/gen/go/inventory/v1;inventoryv1";
+
+// Метадані виклику: authorization (Bearer JWT), idempotency-key, traceparent.
+// Коди помилок (google.rpc.Code):
+//   INVALID_ARGUMENT    — delta = 0 або поза діапазоном -100000..100000 (400)
+//   PERMISSION_DENIED   — роль не warehouse_operator (403)
+//   NOT_FOUND           — SKU відсутній у stock_items (404)
+//   FAILED_PRECONDITION — коригування дає від'ємний залишок (409)
+//   ALREADY_EXISTS      — idempotency-key використано з іншим тілом (409)
+//   UNAVAILABLE         — Redis або Inventory DB недоступні (503)
+service InventoryService {
+  rpc CreateStockAdjustment(CreateStockAdjustmentRequest) returns (StockLevel);
+}
+
+enum AdjustmentReason {
+  ADJUSTMENT_REASON_UNSPECIFIED = 0;
+  ADJUSTMENT_REASON_RESTOCK = 1;
+  ADJUSTMENT_REASON_CORRECTION = 2;
+}
+
+message CreateStockAdjustmentRequest {
+  string sku = 1;
+  // -100000..100000, 0 заборонено.
+  int32 delta = 2;
+  AdjustmentReason reason = 3;
+  // Дублює metadata idempotency-key; 8..64 символи.
+  string idempotency_key = 4;
+}
+
+message StockLevel {
+  string sku = 1;
+  int32 available = 2;
+  int32 reserved = 3;
+}
