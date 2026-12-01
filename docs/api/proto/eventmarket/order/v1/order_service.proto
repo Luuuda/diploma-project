@@ -22,6 +22,8 @@ option go_package = "github.com/eventmarket/api/gen/go/order/v1;orderv1";
 service OrderService {
   rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse);
   rpc GetOrder(GetOrderRequest) returns (Order);
+  // Курсорна пагінація за Google AIP-158; customer_id береться лише з JWT (sub).
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
 }
 
 enum OrderStatus {
@@ -93,4 +95,26 @@ message Order {
   int32 version = 9;
   google.protobuf.Timestamp create_time = 10;
   google.protobuf.Timestamp update_time = 11;
+}
+
+message ListOrdersRequest {
+  // 1..50; 0 означає значення за замовчуванням 20.
+  int32 page_size = 1;
+  // Непрозорий курсор (base64url від created_at та order_id) з попередньої відповіді, до 256 символів.
+  string page_token = 2;
+  // Необов'язковий фільтр за статусом.
+  OrderStatus status = 3;
+}
+
+message OrderSummary {
+  string order_id = 1;
+  OrderStatus status = 2;
+  Money total = 3;
+  google.protobuf.Timestamp create_time = 4;
+}
+
+message ListOrdersResponse {
+  repeated OrderSummary orders = 1;
+  // Порожній рядок означає останню сторінку.
+  string next_page_token = 2;
 }

@@ -1,5 +1,6 @@
-// Внутрішній gRPC-контракт читання цін (C4 Рівень 2: Order Service → Catalog Service, лише читання).
-// Трасування: SRS-FUN-06; компонент Catalog gRPC Client (C4 Рівень 3).
+// Внутрішній gRPC-контракт Catalog Service.
+// BatchGetPrices: Order Service → Catalog Service (лише читання), SRS-FUN-06; компонент Catalog gRPC Client (C4 Рівень 3).
+// GetProduct, UpsertRegionalPrice: API Gateway → Catalog Service, SRS-FUN-04, SRS-FUN-07.
 syntax = "proto3";
 
 package eventmarket.catalog.v1;
@@ -8,8 +9,11 @@ option go_package = "github.com/eventmarket/api/gen/go/catalog/v1;catalogv1";
 
 // Помилки: INVALID_ARGUMENT (порожній або завеликий список sku), UNAVAILABLE, DEADLINE_EXCEEDED (300 мс).
 // Відсутній SKU не є помилкою виклику: повертається у not_found_skus.
+// UpsertRegionalPrice: PERMISSION_DENIED (роль не catalog_manager), NOT_FOUND (SKU), ABORTED (версія If-Match застаріла → 412).
 service CatalogService {
   rpc BatchGetPrices(BatchGetPricesRequest) returns (BatchGetPricesResponse);
+  rpc GetProduct(GetProductRequest) returns (Product);
+  rpc UpsertRegionalPrice(UpsertRegionalPriceRequest) returns (RegionalPrice);
 }
 
 message BatchGetPricesRequest {
@@ -29,4 +33,46 @@ message Price {
 message BatchGetPricesResponse {
   repeated Price prices = 1;
   repeated string not_found_skus = 2;
+}
+
+enum ProductStatus {
+  PRODUCT_STATUS_UNSPECIFIED = 0;
+  PRODUCT_STATUS_ACTIVE = 1;
+  PRODUCT_STATUS_ARCHIVED = 2;
+}
+
+message GetProductRequest {
+  string sku = 1;
+  // UA, EU, US.
+  string region = 2;
+  // uk, en (з заголовка Accept-Language).
+  string locale = 3;
+}
+
+message Product {
+  string sku = 1;
+  // До 200 символів.
+  string name = 2;
+  // До 5000 символів.
+  string description = 3;
+  ProductStatus status = 4;
+  int64 price_amount_minor = 5;
+  string price_currency = 6;
+  // Дата курсу у форматі YYYY-MM-DD; порожня для UAH.
+  string fx_rate_date = 7;
+}
+
+message UpsertRegionalPriceRequest {
+  string sku = 1;
+  string region = 2;
+  // Не менше 1.
+  int64 amount_minor = 3;
+  // Значення заголовка If-Match; 0 означає безумовний запис.
+  int32 expected_version = 4;
+}
+
+message RegionalPrice {
+  int64 amount_minor = 1;
+  string currency = 2;
+  int32 version = 3;
 }

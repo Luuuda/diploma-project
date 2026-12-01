@@ -7,6 +7,9 @@ info:
     Створення замовлення асинхронне: відповідь 202 Accepted фіксує прийняття, кінцевий статус встановлює Choreography-based Saga.
     Грошові суми передаються цілими числами в мінімальних одиницях валюти (копійки, центи).
     Трасування вимог: docs/srs.md (SRS-FUN-01…25, SRS-NFR-*).
+    Мережеві обмеження API Gateway: максимальний розмір тіла запиту 64 KiB (413), лише Content-Type application/json,
+    CORS — лише origin https://app.eventmarket.local, Rate Limiting — Token Bucket 100 запитів/хв на sub (429).
+    Ідентифікатор покупця ніколи не передається в URL, query чи тілі: він береться з claim sub токена JWT.
   contact:
     name: Андрющенко Л. А.
 servers:
@@ -24,6 +27,53 @@ tags:
 
 paths:
   /orders:
+    get:
+      tags: [Orders]
+      operationId: listOrders
+      summary: Отримати список власних замовлень (курсорна пагінація)
+      description: |
+        Повертає лише замовлення поточного покупця (customer_id = sub токена), від новіших до старіших.
+        Курсорна пагінація (keyset) за індексом orders (customer_id, created_at DESC). Потрібна роль customer.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: pageToken
+          in: query
+          required: false
+          description: Непрозорий курсор з nextPageToken попередньої відповіді
+          schema:
+            type: string
+            maxLength: 256
+            pattern: '^[A-Za-z0-9_-]+$'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+      responses:
+        '200':
+          description: Сторінка замовлень
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       tags: [Orders]
       operationId: createOrder
@@ -59,6 +109,10 @@ paths:
                 $ref: '#/components/schemas/OrderAccepted'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -174,12 +228,21 @@ paths:
       responses:
         '200':
           description: Ціну оновлено
+          headers:
+            ETag:
+              description: Нова версія ціни (regional_prices.version)
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Money'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -192,8 +255,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /inventory/stock-adjustments:
     post:
@@ -218,6 +285,10 @@ paths:
                 $ref: '#/components/schemas/StockLevel'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -230,8 +301,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
 components:
   securitySchemes:
@@ -409,6 +484,33 @@ components:
         updatedAt:
           type: string
           format: date-time
+    OrderSummary:
+      type: object
+      required: [orderId, status, total, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        total:
+          $ref: '#/components/schemas/Money'
+        createdAt:
+          type: string
+          format: date-time
+    OrderPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrderSummary'
+        nextPageToken:
+          type: string
+          nullable: true
+          description: NULL на останній сторінці
     Product:
       type: object
       required: [sku, name, price, status]
@@ -550,6 +652,18 @@ components:
             $ref: '#/components/schemas/Problem'
     InternalError:
       description: Внутрішня помилка; деталі доступні за traceId
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: Тіло запиту перевищує 64 KiB
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: Content-Type відмінний від application/json
       content:
         application/problem+json:
           schema:
